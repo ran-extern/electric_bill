@@ -1,0 +1,6 @@
+keys/
+config/
+.venv/
+.pytest_cache/
+__pycache__/
+invoices.db

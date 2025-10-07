@@ -53,6 +53,31 @@
         margin: 0;
       }
 
+      .header-actions {
+        margin-top: 20px;
+        display: flex;
+        justify-content: center;
+        gap: 12px;
+      }
+
+      .header-actions a {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 18px;
+        border-radius: 999px;
+        text-decoration: none;
+        font-weight: 600;
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+        transition: background 0.2s ease, transform 0.2s ease;
+      }
+
+      .header-actions a:hover {
+        background: rgba(255, 255, 255, 0.28);
+        transform: translateY(-1px);
+      }
+
       .cards-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -218,147 +243,17 @@
     <div class="container">
       <div class="header">
         <h1>⚡ Electric Billing System</h1>
-        <p>Generate professional, digitally signed electricity bills</p>
+        <p>
+          Verify digitally signed electricity bills and download saved invoices.
+        </p>
+        <div class="header-actions">
+          <a href="/invoices">📚 View Saved Invoices</a>
+          <a href="/admin/login">🔐 Admin Login</a>
+        </div>
       </div>
 
       <div class="cards-grid">
-        <!-- Generate Bill Card -->
-        <div class="card">
-          <h2><span class="icon">📄</span>Generate Bill</h2>
-          <form action="/generate" method="post" enctype="multipart/form-data">
-            <div class="form-grid">
-              <div class="full-width">
-                <div class="form-group">
-                  <label for="consumer_name">Consumer Name</label>
-                  <input
-                    id="consumer_name"
-                    name="consumer_name"
-                    type="text"
-                    required
-                    placeholder="Enter tenant's name"
-                  />
-                </div>
-              </div>
-
-              <div class="full-width">
-                <div class="form-group">
-                  <label for="consumer_address">Address</label>
-                  <input
-                    id="consumer_address"
-                    name="consumer_address"
-                    type="text"
-                    placeholder="Enter address (optional)"
-                  />
-                </div>
-              </div>
-
-              <div class="form-group">
-                <label for="from_date">Billing From Date</label>
-                <input id="from_date" name="from_date" type="date" required />
-              </div>
-
-              <div class="form-group">
-                <label for="to_date">Billing To Date</label>
-                <input id="to_date" name="to_date" type="date" required />
-              </div>
-
-              <div class="form-group">
-                <label for="previous">Previous Reading (kWh)</label>
-                <input
-                  id="previous"
-                  name="previous"
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder="0.00"
-                />
-              </div>
-
-              <div class="form-group">
-                <label for="current">Current Reading (kWh)</label>
-                <input
-                  id="current"
-                  name="current"
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder="0.00"
-                />
-              </div>
-
-              <div class="full-width">
-                <div class="form-group">
-                  <label for="rate">Rate (INR/kWh)</label>
-                  <input
-                    id="rate"
-                    name="rate"
-                    type="number"
-                    step="0.01"
-                    value="10.00"
-                  />
-                  <div class="helper-text">Default rate is ₹10.00 per unit</div>
-                </div>
-              </div>
-
-              <div class="form-group">
-                <label for="previous_meter_image"
-                  >Previous Meter Reading Photo</label
-                >
-                <div class="upload-area">
-                  <input
-                    id="previous_meter_image"
-                    name="previous_meter_image"
-                    type="file"
-                    accept="image/*"
-                    style="display: none"
-                  />
-                  <div
-                    onclick="document.getElementById('previous_meter_image').click()"
-                    style="cursor: pointer"
-                  >
-                    📷 Click to upload previous reading photo
-                    <div class="helper-text">
-                      Optional: Upload image of previous meter reading
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="form-group">
-                <label for="current_meter_image"
-                  >Current Meter Reading Photo</label
-                >
-                <div class="upload-area">
-                  <input
-                    id="current_meter_image"
-                    name="current_meter_image"
-                    type="file"
-                    accept="image/*"
-                    style="display: none"
-                  />
-                  <div
-                    onclick="document.getElementById('current_meter_image').click()"
-                    style="cursor: pointer"
-                  >
-                    📷 Click to upload current reading photo
-                    <div class="helper-text">
-                      Optional: Upload image of current meter reading
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="actions">
-              <button type="submit" class="btn">
-                📥 Generate & Download Bill
-              </button>
-            </div>
-          </form>
-        </div>
-
-        <!-- Verify Bill Card -->
-        <div class="card">
+        <div class="card" style="grid-column: 1 / -1">
           <h2><span class="icon">🔍</span>Verify Bill</h2>
           <form
             action="/verify_invoice"
@@ -381,23 +276,22 @@
 
             <div class="verify-section">
               <div class="form-group">
-                <label for="file">Upload PDF (Optional)</label>
+                <label for="file">Upload PDF (Required)</label>
                 <div class="upload-area">
                   <input
                     id="file"
                     name="file"
                     type="file"
                     accept=".pdf"
+                    required
                     style="display: none"
                   />
                   <div
                     onclick="document.getElementById('file').click()"
                     style="cursor: pointer"
                   >
-                    📎 Click to select PDF file
-                    <div class="helper-text">
-                      Leave empty to verify against stored signature
-                    </div>
+                    📎 Click to select PDF file (mandatory for verification)
+                    <div class="helper-text">Upload the PDF you received</div>
                   </div>
                 </div>
               </div>
@@ -409,6 +303,10 @@
               </button>
             </div>
           </form>
+          <p class="helper-text" style="margin-top: 20px">
+            Bill generation is restricted to authorized personnel. Please
+            contact the administrator for access.
+          </p>
         </div>
       </div>
     </div>
@@ -429,28 +327,6 @@
       }
 
       // File upload UI enhancement for meter images
-      const previousImageInput = document.getElementById(
-        "previous_meter_image"
-      );
-      const currentImageInput = document.getElementById("current_meter_image");
-
-      if (previousImageInput) {
-        previousImageInput.addEventListener("change", function (e) {
-          const area = e.target.parentElement.querySelector("div");
-          if (e.target.files.length > 0) {
-            area.innerHTML = `📷 Selected: ${e.target.files[0].name}<div class="helper-text">Click to change image</div>`;
-          }
-        });
-      }
-
-      if (currentImageInput) {
-        currentImageInput.addEventListener("change", function (e) {
-          const area = e.target.parentElement.querySelector("div");
-          if (e.target.files.length > 0) {
-            area.innerHTML = `📷 Selected: ${e.target.files[0].name}<div class="helper-text">Click to change image</div>`;
-          }
-        });
-      }
     </script>
   </body>
 </html>

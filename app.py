@@ -1,19 +1,131 @@
-from flask import Flask, render_template, request, send_file, jsonify
+from flask import (
+    Flask,
+    render_template,
+    request,
+    send_file,
+    jsonify,
+    abort,
+    redirect,
+    url_for,
+    session,
+)
 from io import BytesIO
 from pdf_generator import create_receipt_pdf
 from Crypto.PublicKey import RSA
 from Crypto.Signature import pkcs1_15
 from Crypto.Hash import SHA256
 from pypdf import PdfReader, PdfWriter
-import os
+import json
+from pathlib import Path
+from werkzeug.security import check_password_hash, generate_password_hash
 import time
+import os
+from urllib.parse import urlparse
 import db
 from datetime import datetime
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "change-me-please")
 
 PRIVATE_KEY_PATH = "keys/private.pem"
 PUBLIC_KEY_PATH = "keys/public.pem"
+ADMIN_CREDENTIALS_PATH = Path("config/admin_credentials.json")
+_CREDS_CACHE = {"username": None, "password_hash": None, "mtime": None}
+ADMIN_SESSION_TIMEOUT_SECONDS = 30 * 60  # 30 minutes
+
+
+def _write_default_credentials() -> dict:
+    default_username = "admin"
+    default_password = "admin123"
+    password_hash = generate_password_hash(default_password)
+    payload = {
+        "admin_username": default_username,
+        "admin_password_hash": password_hash,
+    }
+    with open(ADMIN_CREDENTIALS_PATH, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    return {"username": default_username, "password_hash": password_hash}
+
+
+def _load_credentials_from_disk() -> dict:
+    try:
+        with open(ADMIN_CREDENTIALS_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        username = data.get("admin_username")
+        password_hash = data.get("admin_password_hash")
+        if username and password_hash:
+            return {"username": username, "password_hash": password_hash}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return _write_default_credentials()
+
+
+def get_admin_credentials() -> dict:
+    ADMIN_CREDENTIALS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not ADMIN_CREDENTIALS_PATH.exists():
+        creds = _write_default_credentials()
+        _CREDS_CACHE.update(creds)
+        _CREDS_CACHE["mtime"] = ADMIN_CREDENTIALS_PATH.stat().st_mtime
+        return creds
+
+    mtime = ADMIN_CREDENTIALS_PATH.stat().st_mtime
+    if _CREDS_CACHE["mtime"] != mtime:
+        creds = _load_credentials_from_disk()
+        _CREDS_CACHE.update(creds)
+        _CREDS_CACHE["mtime"] = mtime
+
+    if not _CREDS_CACHE["username"] or not _CREDS_CACHE["password_hash"]:
+        creds = _load_credentials_from_disk()
+        _CREDS_CACHE.update(creds)
+        _CREDS_CACHE["mtime"] = ADMIN_CREDENTIALS_PATH.stat().st_mtime
+
+    return {
+        "username": _CREDS_CACHE["username"],
+        "password_hash": _CREDS_CACHE["password_hash"],
+    }
+
+
+def _check_admin_session():
+    creds = get_admin_credentials()
+    if not session.get("admin_logged_in"):
+        return False, None
+
+    if session.get("admin_username") != creds["username"]:
+        session.clear()
+        return False, "creds_changed"
+
+    last_seen = session.get("admin_last_seen", 0)
+    now = time.time()
+    if now - last_seen > ADMIN_SESSION_TIMEOUT_SECONDS:
+        session.clear()
+        return False, "timeout"
+
+    session["admin_last_seen"] = now
+    return True, None
+
+
+def _ensure_admin():
+    ok, reason = _check_admin_session()
+    if ok:
+        return None
+
+    params = {}
+    if reason:
+        params["reason"] = reason
+    params["next"] = (
+        request.url if request.method == "GET" else url_for("admin_dashboard")
+    )
+    return redirect(url_for("admin_login", **params))
+
+
+def _is_safe_redirect(target: str) -> bool:
+    if not target:
+        return False
+    parsed = urlparse(target)
+    return parsed.netloc == "" and target.startswith("/")
+
+
+get_admin_credentials()
 
 
 def sign_bytes(data: bytes) -> bytes:
@@ -38,8 +150,82 @@ def index():
     return render_template("form.html")
 
 
+@app.route("/admin")
+def admin_dashboard():
+    redirect_response = _ensure_admin()
+    if redirect_response:
+        return redirect_response
+
+    return render_template("admin.html")
+
+
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    message = None
+    reason = request.args.get("reason")
+    if reason == "timeout":
+        message = "Session timed out. Please sign in again."
+    elif reason == "creds_changed":
+        message = "Credentials were updated. Please sign in with the new username and password."
+    elif request.args.get("logged_out") == "1":
+        message = "You have been logged out."
+
+    if message is None:
+        message = "Sign in to access the administrator console."
+
+    error = None
+    next_target = request.values.get("next")
+    if not _is_safe_redirect(next_target):
+        next_target = url_for("admin_dashboard")
+
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        creds = get_admin_credentials()
+
+        if username == creds["username"] and check_password_hash(
+            creds["password_hash"], password
+        ):
+            session.clear()
+            session["admin_logged_in"] = True
+            session["admin_username"] = creds["username"]
+            session["admin_last_seen"] = time.time()
+            session.permanent = False
+            return redirect(next_target)
+        else:
+            error = "Invalid username or password."
+
+    return render_template(
+        "admin_login.html",
+        message=message,
+        error=error,
+        next_target=next_target,
+    )
+
+
+@app.route("/admin/logout")
+def admin_logout():
+    session.clear()
+    return redirect(url_for("admin_login", logged_out="1"))
+
+
+@app.route("/invoices")
+def list_invoices():
+    db.init_db()
+    invoices = db.list_invoices()
+    # Format amounts and dates for display convenience
+    for inv in invoices:
+        amount = inv.get("amount")
+        if amount is not None:
+            inv["amount"] = float(amount)
+    return render_template("invoices.html", invoices=invoices)
+
+
 @app.route("/generate", methods=["POST"])
 def generate():
+    redirect_response = _ensure_admin()
+    if redirect_response:
+        return redirect_response
     prev = float(request.form.get("previous"))
     curr = float(request.form.get("current"))
     rate = float(request.form.get("rate", 10))
@@ -175,6 +361,19 @@ def verify_invoice():
             400,
         )
 
+    if not file or file.filename == "":
+        return (
+            f"""
+        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
+        <h2 style="color: #ef4444;">❌ Error</h2>
+        <p>The original PDF must be uploaded for verification.</p>
+        <a href="/" style="color: #2563eb;">← Back to main page</a>
+        </body></html>
+        """,
+            400,
+        )
+
+    db.init_db()
     record = db.get_invoice(invoice_no)
     if not record:
         return (
@@ -189,49 +388,63 @@ def verify_invoice():
         )
 
     stored_sig = record.get("signature_hex")
+    uploaded_pdf = file.read()
 
-    # If file provided, verify signature against the file bytes; otherwise, just return stored signature
-    if file:
-        pdf_bytes = file.read()
-        sig = bytes.fromhex(stored_sig)
-        ok = verify_bytes(pdf_bytes, sig)
-        status = "✅ Valid" if ok else "❌ Invalid"
-        color = "#10b981" if ok else "#ef4444"
-        return f"""
-        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
-        <h2 style="color: {color};">{status} Signature</h2>
-        <p>Invoice: <strong>{invoice_no}</strong></p>
-        <p>Consumer: <strong>{record.get('consumer_name', 'Unknown')}</strong></p>
-        <p>Amount: <strong>₹{record.get('amount', 0):.2f}</strong></p>
-        <p>Signature verification: <strong>{'PASSED' if ok else 'FAILED'}</strong></p>
-        <a href="/" style="color: #2563eb;">← Back to main page</a>
-        </body></html>
-        """
+    # Signature verification using stored unsigned PDF
+    signature_ok = False
+    signature_message = "Signature verification failed"
+    if stored_sig and record.get("unsigned_pdf"):
+        try:
+            signature_ok = verify_bytes(
+                record["unsigned_pdf"], bytes.fromhex(stored_sig)
+            )
+            signature_message = (
+                "Signature verification passed"
+                if signature_ok
+                else "Signature verification failed"
+            )
+        except Exception:
+            signature_ok = False
+            signature_message = "Signature verification failed (exception raised)"
     else:
-        # verify stored unsigned_pdf against stored signature as a canonical check
-        if record.get("unsigned_pdf"):
-            unsigned = record.get("unsigned_pdf")
-            ok = verify_bytes(unsigned, bytes.fromhex(stored_sig))
-            status = "✅ Valid" if ok else "❌ Invalid"
-            color = "#10b981" if ok else "#ef4444"
-            return f"""
-            <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
-            <h2 style="color: {color};">{status} Invoice Record</h2>
-            <p>Invoice: <strong>{invoice_no}</strong></p>
-            <p>Consumer: <strong>{record.get('consumer_name', 'Unknown')}</strong></p>
-            <p>Amount: <strong>₹{record.get('amount', 0):.2f}</strong></p>
-            <p>Created: <strong>{record.get('created_at', 'Unknown')}</strong></p>
-            <p>Stored signature verification: <strong>{'PASSED' if ok else 'FAILED'}</strong></p>
-            <a href="/" style="color: #2563eb;">← Back to main page</a>
-            </body></html>
-            """
-        return f"""
-        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
-        <h2 style="color: #ef4444;">❌ Error</h2>
-        <p>No file provided and no stored PDF found for verification</p>
-        <a href="/" style="color: #2563eb;">← Back to main page</a>
-        </body></html>
-        """
+        signature_message = "Signature data unavailable for this invoice"
+
+    # Integrity check: uploaded PDF must match stored signed PDF exactly
+    integrity_ok = False
+    integrity_message = "Uploaded PDF does not match stored copy"
+    stored_signed_pdf = record.get("signed_pdf")
+    if stored_signed_pdf:
+        integrity_ok = uploaded_pdf == stored_signed_pdf
+        integrity_message = (
+            "PDF integrity check passed"
+            if integrity_ok
+            else "Uploaded PDF does not match stored original"
+        )
+    else:
+        integrity_message = "Stored PDF unavailable for integrity check"
+
+    overall_ok = signature_ok and integrity_ok
+    color = "#10b981" if overall_ok else "#ef4444"
+    headline = "✅ Verification Passed" if overall_ok else "❌ Verification Failed"
+
+    return f"""
+    <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
+    <h2 style="color: {color};">{headline}</h2>
+    <p>Invoice: <strong>{invoice_no}</strong></p>
+    <p>Tenant: <strong>{record.get('consumer_name', 'Unknown')}</strong></p>
+    <p>Amount: <strong>₹{record.get('amount', 0):.2f}</strong></p>
+    <div style="margin: 24px auto; max-width: 420px; text-align: left; background: #f1f5f9; padding: 18px 22px; border-radius: 12px;">
+      <p style="margin: 0 0 10px; color: {'#065f46' if signature_ok else '#b91c1c'};">
+        <strong>{'✔' if signature_ok else '✖'} {signature_message}</strong>
+      </p>
+      <p style="margin: 0; color: {'#065f46' if integrity_ok else '#b91c1c'};">
+        <strong>{'✔' if integrity_ok else '✖'} {integrity_message}</strong>
+      </p>
+    </div>
+    <p>Created: <strong>{record.get('created_at', 'Unknown')}</strong></p>
+    <a href="/" style="color: #2563eb;">← Back to main page</a>
+    </body></html>
+    """
 
 
 @app.route("/verify", methods=["POST"])
@@ -245,6 +458,22 @@ def verify():
     signature = bytes.fromhex(sig_hex)
     ok = verify_bytes(data, signature)
     return jsonify({"ok": ok})
+
+
+@app.route("/invoices/<invoice_no>/download")
+def download_invoice(invoice_no: str):
+    db.init_db()
+    record = db.get_invoice(invoice_no)
+    if not record or not record.get("signed_pdf"):
+        abort(404)
+    buffer = BytesIO(record["signed_pdf"])
+    buffer.seek(0)
+    return send_file(
+        buffer,
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=f"{invoice_no}.pdf",
+    )
 
 
 if __name__ == "__main__":

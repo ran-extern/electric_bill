@@ -122,13 +122,13 @@ def create_receipt_pdf(
     c.setFont("Helvetica-Bold", 16)
     c.drawString(margin, height - margin, "ELECTRICITY BILL")
 
-    # Consumer details
+    # Tenant details
     y = height - margin - 30
     c.setFont("Helvetica-Bold", 12)
     c.drawString(margin, y, f"Invoice No: {invoice_no}")
     y -= 20
     c.setFont("Helvetica", 10)
-    c.drawString(margin, y, f"Consumer Name: {consumer_name}")
+    c.drawString(margin, y, f"Tenant Name: {consumer_name}")
     y -= 15
     c.drawString(margin, y, f"Address: {consumer_address}")
     y -= 15
@@ -137,7 +137,7 @@ def create_receipt_pdf(
     c.drawString(margin, y, f"Billing Period: {from_date} to {to_date}")
     y -= 30
 
-    # Usage details table with improved column widths
+    # Usage details table with dynamic column widths
     data = [
         [
             "Description",
@@ -157,23 +157,99 @@ def create_receipt_pdf(
         ],
     ]
 
-    # Better column widths to prevent overlapping
-    # Total: 170mm available (210mm - 2*20mm margins)
-    table = Table(
-        data, colWidths=[60 * mm, 22 * mm, 22 * mm, 22 * mm, 22 * mm, 22 * mm]
-    )
-    table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.black),
-                ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.black),
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.black),
+    # Calculate dynamic column widths based on actual content width
+    # Use ReportLab's stringWidth for accurate measurement
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    num_columns = len(data[0])
+    text_widths = []
+    for col_idx in range(num_columns):
+        max_width = 0
+        for row_idx in range(len(data)):
+            cell_text = str(data[row_idx][col_idx])
+            font_name = "Helvetica-Bold" if row_idx == 0 else "Helvetica"
+            text_width = stringWidth(cell_text, font_name, 10)
+            max_width = max(max_width, text_width)
+        text_widths.append(max_width)
+
+    base_padding = 10  # desired padding on each side (points)
+    min_padding = 4  # minimum padding allowed on each side (points)
+
+    # Initial desired widths include padding on both sides
+    desired_widths = [w + 2 * base_padding for w in text_widths]
+    available_width_pts = (width - margin * 2) - 12  # safety margin
+
+    if sum(desired_widths) <= available_width_pts:
+        col_widths_pts = desired_widths
+        per_column_padding = [base_padding] * num_columns
+    else:
+        # Try reducing padding uniformly until it fits, but never below min_padding
+        per_column_padding = [base_padding] * num_columns
+        col_widths_pts = desired_widths[:]
+
+        def total_width(paddings):
+            return sum(tw + 2 * pad for tw, pad in zip(text_widths, paddings))
+
+        while total_width(per_column_padding) > available_width_pts and any(
+            pad > min_padding for pad in per_column_padding
+        ):
+            excess = total_width(per_column_padding) - available_width_pts
+            adjustable = [
+                i for i, pad in enumerate(per_column_padding) if pad > min_padding
             ]
-        )
-    )
+            if not adjustable:
+                break
+            reduction_per_col = min(
+                1.0,  # reduce in 1pt increments
+                min(per_column_padding[i] - min_padding for i in adjustable),
+            )
+            for idx in adjustable:
+                per_column_padding[idx] -= reduction_per_col
+            # loop again until width fits or paddings reach minimum
+
+        col_widths_pts = [
+            tw + 2 * pad for tw, pad in zip(text_widths, per_column_padding)
+        ]
+
+        # If still too wide, scale columns proportionally but keep at least minimal padding
+        total_width_pts = sum(col_widths_pts)
+        if total_width_pts > available_width_pts:
+            scale_factor = available_width_pts / total_width_pts
+            col_widths_pts = []
+            for tw, pad in zip(text_widths, per_column_padding):
+                scaled_width = (tw + 2 * pad) * scale_factor
+                min_allowed = tw + 2 * min_padding
+                if scaled_width < min_allowed:
+                    scaled_width = min_allowed
+                col_widths_pts.append(scaled_width)
+            # Recompute padding to match final widths (ensure consistency)
+            per_column_padding = [
+                max(min_padding, (width_pts - tw) / 2)
+                for width_pts, tw in zip(col_widths_pts, text_widths)
+            ]
+
+    table = Table(data, colWidths=col_widths_pts)
+
+    # Build table style with per-column padding to guarantee spacing
+    table_style_commands = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.black),
+        ("ALIGN", (0, 1), (0, -1), "LEFT"),  # description column left aligned
+        ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
+        ("ALIGN", (0, 0), (0, 0), "LEFT"),  # header for first column
+        ("ALIGN", (1, 0), (-1, 0), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.black),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.black),
+    ]
+
+    for idx, pad in enumerate(per_column_padding):
+        table_style_commands.append(("LEFTPADDING", (idx, 0), (idx, -1), pad))
+        table_style_commands.append(("RIGHTPADDING", (idx, 0), (idx, -1), pad))
+
+    table.setStyle(TableStyle(table_style_commands))
 
     table.wrapOn(c, width - margin * 2, height)
     table_y = y - 60
@@ -186,73 +262,150 @@ def create_receipt_pdf(
         c.drawString(margin, image_y, "Meter Reading Photos:")
         image_y -= 20
 
-        # High quality image size
-        img_width = 160
-        img_height = 120
+        # High quality image size - optimized for PDF layout
+        img_width = 200
+        img_height = 150
 
         if previous_meter_image:
             try:
+                # Get original image and resize to fit within PDF boundaries
                 img = Image.open(BytesIO(previous_meter_image))
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                img.thumbnail((img_width, img_height), Image.Resampling.LANCZOS)
+                original_width, original_height = img.size
 
+                # Calculate maximum dimensions that fit in PDF (left side)
+                # Increased size for better readability
+                max_width = (
+                    width - margin * 2
+                ) // 2 - 15  # Half page width minus spacing
+                max_height = 200  # Increased height limit for better quality
+
+                # Calculate scaling to maintain aspect ratio
+                width_scale = max_width / original_width
+                height_scale = max_height / original_height
+                scale = min(width_scale, height_scale, 1.0)  # Don't upscale
+
+                # Calculate final dimensions
+                final_width = int(original_width * scale)
+                final_height = int(original_height * scale)
+
+                # Resize image only if necessary, using highest quality resampling
+                if scale < 1.0:
+                    # Use LANCZOS for highest quality downsampling
+                    img = img.resize(
+                        (final_width, final_height), Image.Resampling.LANCZOS
+                    )
+                else:
+                    final_width = original_width
+                    final_height = original_height
+
+                # Enhance image sharpness for better meter reading visibility
+                from PIL import ImageEnhance
+
+                enhancer = ImageEnhance.Sharpness(img)
+                img = enhancer.enhance(1.5)  # Increase sharpness by 50%
+
+                # Enhance contrast for better text visibility
+                contrast = ImageEnhance.Contrast(img)
+                img = contrast.enhance(1.2)  # Increase contrast by 20%
+
+                # Create temporary file with no compression for maximum quality
                 with tempfile.NamedTemporaryFile(
-                    suffix=".jpg", delete=False
+                    suffix=".png", delete=False
                 ) as temp_file:
-                    img.save(temp_file.name, format="JPEG", quality=95, optimize=True)
+                    img.save(temp_file.name, format="PNG", compress_level=0)
                     temp_filename = temp_file.name
 
                 c.drawInlineImage(
                     temp_filename,
                     margin,
-                    image_y - img_height,
-                    width=img_width,
-                    height=img_height,
+                    image_y - final_height,
+                    width=final_width,
+                    height=final_height,
                 )
                 os.unlink(temp_filename)
 
                 c.setFont("Helvetica", 8)
-                c.drawString(margin, image_y - img_height - 12, "Previous Reading")
+                c.drawString(margin, image_y - final_height - 12, "Previous Reading")
             except Exception:
                 c.setFont("Helvetica", 8)
                 c.drawString(margin, image_y - 20, "Previous image error")
 
         if current_meter_image:
             try:
+                # Get original image and resize to fit within PDF boundaries
                 img = Image.open(BytesIO(current_meter_image))
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
-                img.thumbnail((img_width, img_height), Image.Resampling.LANCZOS)
+                original_width, original_height = img.size
 
+                # Calculate maximum dimensions that fit in PDF (right side)
+                # Increased size for better readability
+                max_width = (
+                    width - margin * 2
+                ) // 2 - 15  # Half page width minus spacing
+                max_height = 200  # Increased height limit for better quality
+
+                # Calculate scaling to maintain aspect ratio
+                width_scale = max_width / original_width
+                height_scale = max_height / original_height
+                scale = min(width_scale, height_scale, 1.0)  # Don't upscale
+
+                # Calculate final dimensions
+                final_width = int(original_width * scale)
+                final_height = int(original_height * scale)
+
+                # Resize image only if necessary, using highest quality resampling
+                if scale < 1.0:
+                    # Use LANCZOS for highest quality downsampling
+                    img = img.resize(
+                        (final_width, final_height), Image.Resampling.LANCZOS
+                    )
+                else:
+                    final_width = original_width
+                    final_height = original_height
+
+                # Enhance image sharpness for better meter reading visibility
+                from PIL import ImageEnhance
+
+                enhancer = ImageEnhance.Sharpness(img)
+                img = enhancer.enhance(1.5)  # Increase sharpness by 50%
+
+                # Enhance contrast for better text visibility
+                contrast = ImageEnhance.Contrast(img)
+                img = contrast.enhance(1.2)  # Increase contrast by 20%
+
+                # Create temporary file with no compression for maximum quality
                 with tempfile.NamedTemporaryFile(
-                    suffix=".jpg", delete=False
+                    suffix=".png", delete=False
                 ) as temp_file:
-                    img.save(temp_file.name, format="JPEG", quality=95, optimize=True)
+                    img.save(temp_file.name, format="PNG", compress_level=0)
                     temp_filename = temp_file.name
+
+                # Position current image on the right side
+                current_x = width - margin - final_width
 
                 c.drawInlineImage(
                     temp_filename,
-                    margin + img_width + 30,
-                    image_y - img_height,
-                    width=img_width,
-                    height=img_height,
+                    current_x,
+                    image_y - final_height,
+                    width=final_width,
+                    height=final_height,
                 )
                 os.unlink(temp_filename)
 
                 c.setFont("Helvetica", 8)
                 c.drawString(
-                    margin + img_width + 30,
-                    image_y - img_height - 12,
+                    current_x,
+                    image_y - final_height - 12,
                     "Current Reading",
                 )
             except Exception:
                 c.setFont("Helvetica", 8)
                 c.drawString(
-                    margin + img_width + 30, image_y - 20, "Current image error"
+                    margin + img_width + 20, image_y - 20, "Current image error"
                 )
 
-        image_y -= img_height + 30
+        # Adjust spacing based on maximum allowed image height
+        max_image_height = 200  # Maximum height we allow for images
+        image_y -= max_image_height + 40
     else:
         image_y = table_y - 40
 
@@ -275,13 +428,33 @@ def create_receipt_pdf(
     c.setFont("Helvetica-Oblique", 9)
     c.drawString(margin + 110, bottom_y - 20, amount_words)
 
-    # Signature
+    # Signature and digital signature details
+    signature_line_y = bottom_y - 60
+
     c.setFont("Helvetica-Bold", 10)
-    c.drawString(width - margin - 160, bottom_y - 60, "Konjengbam Bimolata Devi")
+    c.drawString(width - margin - 160, signature_line_y, "Konjengbam Bimolata Devi")
     c.setFont("Helvetica", 9)
-    c.drawString(width - margin - 160, bottom_y - 80, "Authorized signatory")
+    c.drawString(width - margin - 160, signature_line_y - 20, "Authorized signatory")
     c.setFont("Helvetica", 8)
-    c.drawString(width - margin - 160, bottom_y - 98, "Digitally signed")
+    c.drawString(width - margin - 160, signature_line_y - 38, "Digitally signed")
+
+    if signature_hex:
+        c.setFont("Helvetica-Bold", 10)
+        digital_y = signature_line_y - 70
+        if digital_y < 60:
+            digital_y = 60
+        c.drawString(margin, digital_y, "Digital Signature (hex):")
+        c.setFont("Helvetica", 8)
+        wrap = 90
+        y_sig = digital_y - 14
+        for i in range(0, len(signature_hex), wrap):
+            c.drawString(margin, y_sig, signature_hex[i : i + wrap])
+            y_sig -= 9
+        c.drawString(
+            margin,
+            y_sig - 12,
+            "Verify this signature using the public key fingerprint.",
+        )
 
     # Footer
     c.setFont("Helvetica", 8)
@@ -290,28 +463,6 @@ def create_receipt_pdf(
         15 * mm,
         "This is a computer-generated bill. The attached signature can be verified.",
     )
-
-    # Signature page if provided
-    if signature_hex:
-        c.showPage()
-        c.setFont("Helvetica-Bold", 13)
-        c.drawString(margin, height - margin, "Digital Signature")
-        c.setFont("Helvetica", 9)
-        c.drawString(margin, height - margin - 18, "Signature (hex):")
-
-        sig_text = signature_hex
-        wrap = 90
-        y2 = height - margin - 36
-        for i in range(0, len(sig_text), wrap):
-            c.drawString(margin, y2, sig_text[i : i + wrap])
-            y2 -= 10
-
-        c.setFont("Helvetica", 8)
-        c.drawString(
-            margin,
-            y2 - 10,
-            "Verify by comparing this signature with the public key fingerprint.",
-        )
 
     c.showPage()
     c.save()

@@ -1,5 +1,5 @@
 import sqlite3
-from typing import Optional, Dict
+from typing import Optional, Dict, List
 import os
 
 DB_PATH = "invoices.db"
@@ -78,3 +78,28 @@ def get_invoice(invoice_no: str) -> Optional[Dict]:
     if d.get("current_meter_image") is not None:
         d["current_meter_image"] = bytes(d["current_meter_image"])
     return d
+
+
+def list_invoices(limit: Optional[int] = None) -> List[Dict]:
+    """Return all invoices sorted by newest first without heavy BLOB columns."""
+    conn = get_conn()
+    c = conn.cursor()
+    base_query = (
+        "SELECT invoice_no, consumer_name, consumer_address, amount, from_date, to_date, created_at "
+        "FROM invoices ORDER BY datetime(created_at) DESC"
+    )
+    if limit is not None:
+        c.execute(base_query + " LIMIT ?", (limit,))
+    else:
+        c.execute(base_query)
+    rows = c.fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def delete_all_invoices() -> None:
+    conn = get_conn()
+    c = conn.cursor()
+    c.execute("DELETE FROM invoices")
+    conn.commit()
+    conn.close()
