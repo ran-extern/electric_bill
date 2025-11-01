@@ -194,10 +194,72 @@
         background: rgba(37, 99, 235, 0.05);
       }
 
+      .upload-trigger {
+        cursor: pointer;
+      }
+
+      .upload-trigger:focus {
+        outline: none;
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25);
+        border-radius: 8px;
+      }
+
       .helper-text {
         font-size: 13px;
         color: var(--text-muted);
         margin-top: 4px;
+      }
+
+      .image-preview {
+        margin-top: 12px;
+        display: none;
+        text-align: center;
+      }
+
+      .image-preview.is-visible {
+        display: block;
+      }
+
+      .image-preview img {
+        max-width: 100%;
+        max-height: 240px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+        transition: transform 0.2s ease;
+      }
+
+      .image-controls {
+        margin-top: 12px;
+        display: none;
+        gap: 8px;
+      }
+
+      .image-controls.is-visible {
+        display: flex;
+      }
+
+      .rotate-button {
+        background: var(--secondary);
+        color: white;
+        border: none;
+        padding: 8px 14px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.2s ease, transform 0.2s ease;
+      }
+
+      .rotate-button:hover {
+        background: #475569;
+        transform: translateY(-1px);
+      }
+
+      .rotate-button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+        transform: none;
       }
 
       @media (max-width: 768px) {
@@ -320,15 +382,37 @@
                   style="display: none"
                 />
                 <div
-                  onclick="document.getElementById('previous_meter_image').click()"
-                  style="cursor: pointer"
+                  class="upload-trigger"
+                  role="button"
+                  tabindex="0"
                 >
-                  📷 Click to upload previous reading photo
+                  <div class="upload-label">
+                    📷 Click to upload previous reading photo
+                  </div>
                   <div class="helper-text">
                     Optional: Upload image of previous meter reading
                   </div>
                 </div>
+                <div class="image-controls">
+                  <button
+                    type="button"
+                    class="rotate-button"
+                    data-target="previous_meter_image"
+                    disabled
+                  >
+                    ⟳ Rotate 90°
+                  </button>
+                </div>
+                <div class="image-preview" aria-live="polite">
+                  <img alt="Previous meter reading preview" />
+                </div>
               </div>
+              <input
+                type="hidden"
+                name="previous_meter_rotation"
+                id="previous_meter_rotation"
+                value="0"
+              />
             </div>
 
             <div class="form-group">
@@ -344,15 +428,37 @@
                   style="display: none"
                 />
                 <div
-                  onclick="document.getElementById('current_meter_image').click()"
-                  style="cursor: pointer"
+                  class="upload-trigger"
+                  role="button"
+                  tabindex="0"
                 >
-                  📷 Click to upload current reading photo
+                  <div class="upload-label">
+                    📷 Click to upload current reading photo
+                  </div>
                   <div class="helper-text">
                     Optional: Upload image of current meter reading
                   </div>
                 </div>
+                <div class="image-controls">
+                  <button
+                    type="button"
+                    class="rotate-button"
+                    data-target="current_meter_image"
+                    disabled
+                  >
+                    ⟳ Rotate 90°
+                  </button>
+                </div>
+                <div class="image-preview" aria-live="polite">
+                  <img alt="Current meter reading preview" />
+                </div>
               </div>
+              <input
+                type="hidden"
+                name="current_meter_rotation"
+                id="current_meter_rotation"
+                value="0"
+              />
             </div>
           </div>
 
@@ -366,28 +472,126 @@
     </div>
 
     <script>
-      const previousImageInput = document.getElementById(
-        "previous_meter_image"
+      function initUploadPreview(inputId, labelText, rotationInputId) {
+        const input = document.getElementById(inputId);
+        const rotationInput = document.getElementById(rotationInputId);
+        if (!input || !rotationInput) {
+          return;
+        }
+
+        const uploadArea = input.closest(".upload-area");
+        if (!uploadArea) {
+          return;
+        }
+
+        const trigger = uploadArea.querySelector(".upload-trigger");
+        const label = trigger ? trigger.querySelector(".upload-label") : null;
+        const helper = trigger ? trigger.querySelector(".helper-text") : null;
+        const previewWrapper = uploadArea.querySelector(".image-preview");
+        const previewImage = previewWrapper
+          ? previewWrapper.querySelector("img")
+          : null;
+        const imageControls = uploadArea.querySelector(".image-controls");
+        const rotateButton = imageControls
+          ? imageControls.querySelector(".rotate-button")
+          : null;
+
+        if (
+          !trigger ||
+          !label ||
+          !previewWrapper ||
+          !previewImage ||
+          !imageControls ||
+          !rotateButton
+        ) {
+          return;
+        }
+
+        const defaultLabelText = label.textContent.trim();
+        const defaultHelperText = helper ? helper.textContent.trim() : "";
+        let currentObjectUrl = null;
+
+        function setRotation(degrees) {
+          const normalized = ((degrees % 360) + 360) % 360;
+          rotationInput.value = normalized;
+          previewImage.style.transform = `rotate(${normalized}deg)`;
+        }
+
+        function resetPreview() {
+          if (currentObjectUrl) {
+            URL.revokeObjectURL(currentObjectUrl);
+            currentObjectUrl = null;
+          }
+          previewImage.removeAttribute("src");
+          previewWrapper.classList.remove("is-visible");
+          imageControls.classList.remove("is-visible");
+          rotateButton.disabled = true;
+          label.textContent = defaultLabelText;
+          if (helper) {
+            helper.textContent = defaultHelperText;
+          }
+          setRotation(0);
+        }
+
+        trigger.addEventListener("click", function () {
+          input.click();
+        });
+
+        trigger.addEventListener("keydown", function (event) {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            input.click();
+          }
+        });
+
+        rotateButton.addEventListener("click", function (event) {
+          event.preventDefault();
+          if (rotateButton.disabled) {
+            return;
+          }
+          const currentRotation = parseInt(rotationInput.value || "0", 10) || 0;
+          setRotation(currentRotation + 90);
+        });
+
+        input.addEventListener("change", function (event) {
+          const file = event.target.files && event.target.files[0];
+
+          if (currentObjectUrl) {
+            URL.revokeObjectURL(currentObjectUrl);
+            currentObjectUrl = null;
+          }
+
+          if (file) {
+            const objectUrl = URL.createObjectURL(file);
+            currentObjectUrl = objectUrl;
+            previewImage.src = objectUrl;
+            previewImage.alt = `${labelText} preview`;
+            previewWrapper.classList.add("is-visible");
+            imageControls.classList.add("is-visible");
+            rotateButton.disabled = false;
+            label.textContent = `📷 Selected: ${file.name}`;
+            if (helper) {
+              helper.textContent = "Click to change image";
+            }
+            setRotation(0);
+          } else {
+            resetPreview();
+          }
+        });
+
+        resetPreview();
+      }
+
+      initUploadPreview(
+        "previous_meter_image",
+        "Previous meter reading",
+        "previous_meter_rotation"
       );
-      const currentImageInput = document.getElementById("current_meter_image");
-
-      if (previousImageInput) {
-        previousImageInput.addEventListener("change", function (e) {
-          const area = e.target.parentElement.querySelector("div");
-          if (e.target.files.length > 0) {
-            area.innerHTML = `📷 Selected: ${e.target.files[0].name}<div class="helper-text">Click to change image</div>`;
-          }
-        });
-      }
-
-      if (currentImageInput) {
-        currentImageInput.addEventListener("change", function (e) {
-          const area = e.target.parentElement.querySelector("div");
-          if (e.target.files.length > 0) {
-            area.innerHTML = `📷 Selected: ${e.target.files[0].name}<div class="helper-text">Click to change image</div>`;
-          }
-        });
-      }
+      initUploadPreview(
+        "current_meter_image",
+        "Current meter reading",
+        "current_meter_rotation"
+      );
     </script>
   </body>
 </html>

@@ -255,25 +255,15 @@
       <div class="cards-grid">
         <div class="card" style="grid-column: 1 / -1">
           <h2><span class="icon">🔍</span>Verify Bill</h2>
+          <p class="helper-text" style="margin-bottom: 16px">
+            Upload the PDF you received. The system will read the invoice number
+            and amount directly from the document.
+          </p>
           <form
             action="/verify_invoice"
             method="post"
             enctype="multipart/form-data"
           >
-            <div class="form-group">
-              <label for="invoice_no">Invoice Number</label>
-              <input
-                id="invoice_no"
-                name="invoice_no"
-                type="text"
-                required
-                placeholder="e.g., INV20241007123456"
-              />
-              <div class="helper-text">
-                Enter the invoice number from the PDF
-              </div>
-            </div>
-
             <div class="verify-section">
               <div class="form-group">
                 <label for="file">Upload PDF (Required)</label>

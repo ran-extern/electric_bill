@@ -16,6 +16,7 @@ from Crypto.Signature import pkcs1_15
 from Crypto.Hash import SHA256
 from pypdf import PdfReader, PdfWriter
 import json
+import re
 from pathlib import Path
 from werkzeug.security import check_password_hash, generate_password_hash
 import time
@@ -248,6 +249,16 @@ def generate():
         if file.filename != "":
             current_meter_image = file.read()
 
+    def _parse_rotation(field_name: str) -> int:
+        try:
+            value = int(request.form.get(field_name, 0))
+        except (TypeError, ValueError):
+            return 0
+        return value % 360
+
+    previous_meter_rotation = _parse_rotation("previous_meter_rotation")
+    current_meter_rotation = _parse_rotation("current_meter_rotation")
+
     if curr < prev:
         return "Current reading must be >= previous reading", 400
     usage = curr - prev
@@ -272,6 +283,8 @@ def generate():
         to_date,
         previous_meter_image,
         current_meter_image,
+        previous_meter_rotation=previous_meter_rotation,
+        current_meter_rotation=current_meter_rotation,
     )
 
     # Sign PDF bytes (detached signature)
@@ -291,6 +304,8 @@ def generate():
         to_date,
         previous_meter_image,
         current_meter_image,
+        previous_meter_rotation=previous_meter_rotation,
+        current_meter_rotation=current_meter_rotation,
         invoice_no=invoice_no,
         signature_hex=signature_hex,
     )
@@ -346,21 +361,7 @@ def generate():
 
 @app.route("/verify_invoice", methods=["POST"])
 def verify_invoice():
-    # Accept multipart: invoice_no and file (optional)
-    invoice_no = request.form.get("invoice_no")
     file = request.files.get("file")
-    if not invoice_no:
-        return (
-            f"""
-        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
-        <h2 style="color: #ef4444;">❌ Error</h2>
-        <p>Invoice number is required</p>
-        <a href="/" style="color: #2563eb;">← Back to main page</a>
-        </body></html>
-        """,
-            400,
-        )
-
     if not file or file.filename == "":
         return (
             f"""
@@ -372,6 +373,58 @@ def verify_invoice():
         """,
             400,
         )
+
+    uploaded_pdf = file.read()
+    if not uploaded_pdf:
+        return (
+            f"""
+        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
+        <h2 style="color: #ef4444;">❌ Error</h2>
+        <p>The uploaded file appears to be empty.</p>
+        <a href="/" style="color: #2563eb;">← Back to main page</a>
+        </body></html>
+        """,
+            400,
+        )
+
+    try:
+        reader = PdfReader(BytesIO(uploaded_pdf))
+        extracted_text = ""
+        for page in reader.pages[:2]:
+            page_text = page.extract_text() if page else ""
+            if page_text:
+                extracted_text += page_text + "\n"
+    except Exception:
+        return (
+            f"""
+        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
+        <h2 style="color: #ef4444;">❌ Error</h2>
+        <p>Unable to read the PDF. Please upload the original invoice PDF.</p>
+        <a href="/" style="color: #2563eb;">← Back to main page</a>
+        </body></html>
+        """,
+            400,
+        )
+
+    invoice_match = re.search(r"Invoice No:\s*([A-Za-z0-9\-]+)", extracted_text)
+    if not invoice_match:
+        return (
+            f"""
+        <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
+        <h2 style="color: #ef4444;">❌ Error</h2>
+        <p>The invoice number could not be read from the PDF.</p>
+        <a href="/" style="color: #2563eb;">← Back to main page</a>
+        </body></html>
+        """,
+            400,
+        )
+
+    invoice_no = invoice_match.group(1).strip()
+
+    amount_match = re.search(
+        r"Total \(INR\):\s*([0-9]+(?:\.[0-9]{1,2})?)", extracted_text
+    )
+    pdf_amount_value = float(amount_match.group(1)) if amount_match else None
 
     db.init_db()
     record = db.get_invoice(invoice_no)
@@ -388,7 +441,6 @@ def verify_invoice():
         )
 
     stored_sig = record.get("signature_hex")
-    uploaded_pdf = file.read()
 
     # Signature verification using stored unsigned PDF
     signature_ok = False
@@ -423,16 +475,32 @@ def verify_invoice():
     else:
         integrity_message = "Stored PDF unavailable for integrity check"
 
-    overall_ok = signature_ok and integrity_ok
+    stored_amount = float(record.get("amount", 0))
+    if pdf_amount_value is not None:
+        amount_ok = abs(pdf_amount_value - stored_amount) < 0.01
+        if amount_ok:
+            amount_message = f"Amount check passed (PDF shows ₹{pdf_amount_value:.2f}, matches stored record)"
+        else:
+            amount_message = f"Amount mismatch detected: PDF shows ₹{pdf_amount_value:.2f} but record is ₹{stored_amount:.2f}"
+    else:
+        amount_ok = False
+        amount_message = "Amount value could not be read from the PDF"
+
+    overall_ok = signature_ok and integrity_ok and amount_ok
     color = "#10b981" if overall_ok else "#ef4444"
     headline = "✅ Verification Passed" if overall_ok else "❌ Verification Failed"
+
+    pdf_amount_display = (
+        f"₹{pdf_amount_value:.2f}" if pdf_amount_value is not None else "Unavailable"
+    )
 
     return f"""
     <html><body style="font-family: system-ui; padding: 40px; text-align: center;">
     <h2 style="color: {color};">{headline}</h2>
     <p>Invoice: <strong>{invoice_no}</strong></p>
     <p>Tenant: <strong>{record.get('consumer_name', 'Unknown')}</strong></p>
-    <p>Amount: <strong>₹{record.get('amount', 0):.2f}</strong></p>
+        <p>Database Amount: <strong>₹{stored_amount:.2f}</strong></p>
+        <p>PDF Amount: <strong>{pdf_amount_display}</strong></p>
     <div style="margin: 24px auto; max-width: 420px; text-align: left; background: #f1f5f9; padding: 18px 22px; border-radius: 12px;">
       <p style="margin: 0 0 10px; color: {'#065f46' if signature_ok else '#b91c1c'};">
         <strong>{'✔' if signature_ok else '✖'} {signature_message}</strong>
@@ -440,6 +508,9 @@ def verify_invoice():
       <p style="margin: 0; color: {'#065f46' if integrity_ok else '#b91c1c'};">
         <strong>{'✔' if integrity_ok else '✖'} {integrity_message}</strong>
       </p>
+            <p style="margin: 10px 0 0; color: {'#065f46' if amount_ok else '#b91c1c'};">
+                <strong>{'✔' if amount_ok else '✖'} {amount_message}</strong>
+            </p>
     </div>
     <p>Created: <strong>{record.get('created_at', 'Unknown')}</strong></p>
     <a href="/" style="color: #2563eb;">← Back to main page</a>

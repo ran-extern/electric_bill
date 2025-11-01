@@ -6,7 +6,7 @@ from reportlab.platypus import Table, TableStyle
 from io import BytesIO
 from datetime import datetime
 from typing import Optional
-from PIL import Image
+from PIL import Image, ImageOps, ImageEnhance
 import tempfile
 import os
 
@@ -110,6 +110,8 @@ def create_receipt_pdf(
     to_date: str,
     previous_meter_image: Optional[bytes] = None,
     current_meter_image: Optional[bytes] = None,
+    previous_meter_rotation: int = 0,
+    current_meter_rotation: int = 0,
     invoice_no: str = "INV001",
     signature_hex: Optional[str] = None,
 ) -> bytes:
@@ -264,12 +266,16 @@ def create_receipt_pdf(
 
         # High quality image size - optimized for PDF layout
         img_width = 200
-        img_height = 150
 
         if previous_meter_image:
             try:
                 # Get original image and resize to fit within PDF boundaries
                 img = Image.open(BytesIO(previous_meter_image))
+                img = ImageOps.exif_transpose(img)
+                rotation = previous_meter_rotation % 360
+                if rotation:
+                    img = img.rotate(-rotation, expand=True)
+
                 original_width, original_height = img.size
 
                 # Calculate maximum dimensions that fit in PDF (left side)
@@ -285,8 +291,8 @@ def create_receipt_pdf(
                 scale = min(width_scale, height_scale, 1.0)  # Don't upscale
 
                 # Calculate final dimensions
-                final_width = int(original_width * scale)
-                final_height = int(original_height * scale)
+                final_width = max(1, int(round(original_width * scale)))
+                final_height = max(1, int(round(original_height * scale)))
 
                 # Resize image only if necessary, using highest quality resampling
                 if scale < 1.0:
@@ -294,13 +300,8 @@ def create_receipt_pdf(
                     img = img.resize(
                         (final_width, final_height), Image.Resampling.LANCZOS
                     )
-                else:
-                    final_width = original_width
-                    final_height = original_height
 
                 # Enhance image sharpness for better meter reading visibility
-                from PIL import ImageEnhance
-
                 enhancer = ImageEnhance.Sharpness(img)
                 img = enhancer.enhance(1.5)  # Increase sharpness by 50%
 
@@ -323,6 +324,7 @@ def create_receipt_pdf(
                     height=final_height,
                 )
                 os.unlink(temp_filename)
+                img.close()
 
                 c.setFont("Helvetica", 8)
                 c.drawString(margin, image_y - final_height - 12, "Previous Reading")
@@ -334,6 +336,11 @@ def create_receipt_pdf(
             try:
                 # Get original image and resize to fit within PDF boundaries
                 img = Image.open(BytesIO(current_meter_image))
+                img = ImageOps.exif_transpose(img)
+                rotation = current_meter_rotation % 360
+                if rotation:
+                    img = img.rotate(-rotation, expand=True)
+
                 original_width, original_height = img.size
 
                 # Calculate maximum dimensions that fit in PDF (right side)
@@ -349,8 +356,8 @@ def create_receipt_pdf(
                 scale = min(width_scale, height_scale, 1.0)  # Don't upscale
 
                 # Calculate final dimensions
-                final_width = int(original_width * scale)
-                final_height = int(original_height * scale)
+                final_width = max(1, int(round(original_width * scale)))
+                final_height = max(1, int(round(original_height * scale)))
 
                 # Resize image only if necessary, using highest quality resampling
                 if scale < 1.0:
@@ -358,13 +365,8 @@ def create_receipt_pdf(
                     img = img.resize(
                         (final_width, final_height), Image.Resampling.LANCZOS
                     )
-                else:
-                    final_width = original_width
-                    final_height = original_height
 
                 # Enhance image sharpness for better meter reading visibility
-                from PIL import ImageEnhance
-
                 enhancer = ImageEnhance.Sharpness(img)
                 img = enhancer.enhance(1.5)  # Increase sharpness by 50%
 
@@ -390,6 +392,7 @@ def create_receipt_pdf(
                     height=final_height,
                 )
                 os.unlink(temp_filename)
+                img.close()
 
                 c.setFont("Helvetica", 8)
                 c.drawString(
